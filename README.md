@@ -83,7 +83,7 @@ python scripts\eval_pipeline.py --golden data\eval\gold_set_v2.jsonl --out-dir d
 
 | Tool | Назначение |
 | --- | --- |
-| `search(query, top_k, mode, collection)` | единый пайплайн: `lexical` / `vector` / `hybrid` (дефолт) / `hybrid_rerank` / `pearson`; `collection`: `code_proc` (`code` — синоним), `metadata_xml` (`metadata` — синоним), `all` (merge через `merge.merged_search`, нормализация `max` — ADR 0011); `top_k` 1–50. `config_xml` в индекс не входит и в поиске не открыт |
+| `search(query, top_k, mode, collection)` | единый пайплайн: `lexical` / `vector` / `hybrid` (дефолт) / `hybrid_rerank` / `pearson`; `collection`: `code_proc` (`code` — синоним), `metadata_xml` (`metadata` — синоним), `all` (merge через `merge.merged_search`, нормализация `max` — ADR 0011); `top_k` 1–50. `config_xml` в индекс не входит и в поиске не открыт. `focus_kind` / `focus_object` / `focus_field` / `focus_level` / `priority_floor` включают scoped retrieval по метаданным (только `metadata_xml`): L0 точный id → L1 точный косинус внутри объекта → L2 hybrid с фильтром |
 | `evaluate_retrieval(query, k, …)` | Hit@k, Recall@k, MRR, nDCG по одному запросу; `collection`: `code_proc` / `metadata_xml` |
 | `route_query(query)` | маршрут → `tool=search` + `mode` + `collection`, причина и уверенность |
 | `index_stats()` | индекс (каталог, коллекции, размеры, режим) + readiness (`status`), состояние прогрева (`warmup`) и in-memory метрики (`requests_total`, `errors_total`, `latency_ms_*`); текст запросов не отдаёт |
@@ -99,7 +99,14 @@ search("ПередЗаписью", mode="lexical", collection="metadata_xml")
 search("как настроить обмен", mode="vector", collection="all")
 search("НДС с аванса", mode="hybrid", collection="all")
 search("ПровестиДокумент", collection="code_proc")
+search("Покупатель в заказе", focus_kind="Document", focus_object="Заказ", focus_field="Покупатель")
 ```
+
+Scoped retrieval (`docs/TZ_METADATA_RAG.md`, §4) отвечает строкой `Скоуп: …` — какой уровень сработал
+(`exact_id` / `object_scope` / `object_filtered` / `global`) и какие были заметки (например,
+`синоним поля разрешён в каноническое имя`). Синоним поля разрешается по словарю из
+`data/metadata_xml/objects.jsonl`; при неоднозначном синониме или отсутствии точного id поиск
+переходит на скоуп объекта, а не молча возвращает пусто.
 
 ### Legacy Python aliases (not MCP tools)
 

@@ -5,7 +5,32 @@
 
 ## [Unreleased]
 
-_Пока нет изменений._
+### Added
+
+- Scoped retrieval по метаданным (`docs/TZ_METADATA_RAG.md`, §4): `mcp_1c_rag/scoped.py`
+  и аргументы `search` — `focus_kind`, `focus_object`, `focus_field`, `focus_level`,
+  `priority_floor`. Лестница L0 (точный id чанка) → L1 (точный косинус по чанкам объекта
+  через `get(where=...)`) → L2 (hybrid с `where` и BM25-маской по префиксу id) → L3
+  (глобальный поиск). Ответ начинается строкой `Скоуп: …` с уровнем и заметками.
+- Словарь синонимов полей (`scoped.FocusIndex`) из `data/metadata_xml/objects.jsonl`:
+  `Покупатель → Контрагент` разрешается до построения id; неоднозначный синоним
+  отправляет запрос в L1, а не в пустой результат.
+- `store.get_records(ids=… | where=…, include_embeddings=…)` — выборка без ANN;
+  `store.query_collection(..., where=…)`; `search_modes.search(..., where=…, id_prefix=…)`
+  с фильтрацией обеих ветвей RRF до фузии. Режим `pearson` с `where` отклоняется.
+- `mcp_1c_rag/type_hints.py` — `normalize_type_hint()` и `type_family()`: нормализация
+  префиксов `cfg:/xs:/v8:`, сворачивание `*Object.*` в `*Ref`, приоритет конкретных ссылок
+  над `AnyRef`/`DefinedType`, обрезка с маркером `(+N)`. 17 тестов.
+- Конфиг: `MCP_1C_L1_MAX_CHUNKS` (500 по умолчанию, guardrail для L1),
+  `MCP_1C_METADATA_OBJECTS` (путь к `objects.jsonl`).
+
+### Changed
+
+- `search` принимает `focus_*` только для `metadata_xml`/`metadata` (при заданном focus
+  коллекция по умолчанию — `metadata_xml`); для BSL-коллекций возвращается ошибка.
+
+_Интеграция `type_hints` в парсер и новые шаблоны чанков (§1–§3 ТЗ) не выполнялись:
+они требуют полной переиндексации `metadata_xml`._
 
 ## [0.6.0] — 2026-11-09
 

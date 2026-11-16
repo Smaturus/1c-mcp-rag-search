@@ -16,7 +16,7 @@
 | Качество, v3 hold-out | hybrid 0.217 ± 0.015, vector 0.208 ± 0.020; p = 0.635 — не хуже (исторический расчёт на 71 code-запросе; текущий `--scope code` — 64) |
 | Diversity, v2/v3/v4 (nDCG@10 Δ) | **+0.028 / +0.003 / +0.012**; unique sources **5.86→7.37 / 6.72→7.97 / 5.21→7.47**; latency 48→54 мс (1.115×) |
 | Латентность (CPU) | **50–105 мс** `vector`, **100–120 мс** `hybrid`, ~2,4 с `hybrid_rerank`; с dedup — ~50–55 мс (same-process, без MCP round-trip) |
-| Инженерные проверки | **258 тестов**, `ruff` — 0, `mypy` — 0 ошибок (35 source-файлов), гейт сложности, CI 3.11/3.12 |
+| Инженерные проверки | **304 теста**, `ruff` — 0, `mypy` — 0 ошибок (37 source-файлов), гейт сложности, CI 3.11/3.12 |
 
 
 ## Задача
@@ -199,6 +199,7 @@ Source-dedup (live, 2026-11-06): `max_per_source=2` против `0`, pool=30, s
 | RRF | `k_rrf = 60` (`MCP_1C_RRF_K`) |
 | Дефолтный режим | `hybrid` (`MCP_1C_SEARCH_MODE`) |
 | Source diversity | `MAX_PER_SOURCE=2` (`MCP_1C_MAX_PER_SOURCE=0` отключает) |
+| Scoped retrieval | порог L1 `MCP_1C_L1_MAX_CHUNKS=500`; словарь синонимов — `data/metadata_xml/objects.jsonl` (`MCP_1C_METADATA_OBJECTS`) |
 
 
 ## Подключение к клиенту
@@ -221,9 +222,9 @@ python -c "import asyncio; from mcp_1c_rag import server; print(sorted(t.name fo
 ## Разработка и качество
 
 ```powershell
-pytest -q        # 258 тестов (ML-стек не требуется: импорты ленивые)
+pytest -q        # 304 теста (ML-стек не требуется: импорты ленивые)
 ruff check .     # линтер
-mypy             # типы (35 source-файлов)
+mypy             # типы (37 source-файлов)
 python scripts\check_complexity.py   # гейт сложности (radon)
 pytest -q --cov=src/mcp_1c_rag       # покрытие
 ```
@@ -233,20 +234,22 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)): `ruff` + `mypy` + г�
 | Гейт | Порог | Сейчас |
 | --- | --- | --- |
 | `ruff` / `mypy` | без замечаний | **0 / 0** |
-| Сложность (`radon`) | средняя ≤ 6, блоки > 20 только из baseline, MI ≥ 20 | **4.37 (A)**, 143 блока |
+| Сложность (`radon`) | средняя ≤ 6, блоки > 20 только из baseline, MI ≥ 20 | **4.21 (A)**, 301 блок |
 | Baseline сложных функций | не расти, только сокращать | 2 записи: `evaluate_retrieval` (33), `index_metadata` (30) |
-| Покрытие | floor 25 %, цель 60 % | **≥ 25 %** |
-| Unit-тесты | не уменьшать | **258** |
+| Покрытие | floor 25 %, цель 60 % | **69,5 %** (floor пройден) |
+| Unit-тесты | не уменьшать | **304** |
 
 
 ## Структура
 
 ```
-src/mcp_1c_rag/      35 source-файлов: server, search_modes, bm25, rrf, rerank,
-                     router, chunking*, embeddings, store, metrics, index_guard, dedup
+src/mcp_1c_rag/      37 source-файлов: server, search_modes, scoped, type_hints,
+                     bm25, rrf, rerank, router, chunking*, embeddings, store,
+                     formatting, metrics, index_guard, dedup
 scripts/             сборка индексов, eval, диагностика
-tests/               258 тестов
-docs/                ARCHITECTURE.md, EVALUATION.md, HISTORY.md, adr/
+tests/               304 теста
+docs/                ARCHITECTURE.md, EVALUATION.md, TZ_METADATA_RAG.md,
+                     HISTORY.md, adr/
 data/eval/           gold-set и отчёты (индекс — data/eval/README.md)
 ```
 
@@ -285,7 +288,8 @@ data/eval/           gold-set и отчёты (индекс — data/eval/README
 | Документ | Содержание |
 | --- | --- |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | компоненты, потоки данных, хранение, риски |
-| [docs/EVALUATION.md](docs/EVALUATION.md) | методика, наборы, метрики, воспроизведение |
+| [docs/EVALUATION.md](docs/EVALUATION.md) | методика, наборы, метрики, воспроизведение, scoped retrieval |
+| [docs/TZ_METADATA_RAG.md](docs/TZ_METADATA_RAG.md) | ТЗ на доработку: чанки (§1), типы (§2), CommonModules (§3), scoped retrieval (§4) со статусами |
 | [docs/HISTORY.md](docs/HISTORY.md) | таймлайн и отклонённые гипотезы |
 | [docs/adr/](docs/adr/) | архитектурные решения со статусами |
 | [data/eval/README.md](data/eval/README.md) | индекс отчётов: актуально / историческое / superseded |

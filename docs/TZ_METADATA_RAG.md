@@ -225,7 +225,7 @@ def type_family(types: Sequence[str]) -> str   # ref | object | value | primitiv
 - **R2.8.** `_types()` в [parse_config_xml.py:101-111](../scripts/parse_config_xml.py#L101-L111) сохраняет сырой список (он нужен аналитике), но `objects.jsonl` дополняется `types_hint` (результат `normalize_type_hint`) и `type_family` — последнее используется для `priority` (§1.5).
 - **R2.9.** `_type_hint()` заменяется вызовом `normalize_type_hint(entry["types"])`; заглушка `—` остаётся только как сигнал «типов нет» и в текст чанка не попадает.
 
-Статус: **не выполнено** — интеграция меняет текст чанков и выполняется вместе с §1 (одна переиндексация).
+Статус: **выполнено** — `normalize_type_hint`/`type_family` интегрированы в `build_chunks` (коммит §1); эффект на выдаче появляется после переиндексации.
 
 ### 2.5. Результаты на реальном дампе и критерии приёмки
 
@@ -505,8 +505,8 @@ def should_index_module(properties_comment: str, module_text: str, *, threshold:
 
 | Блок | Файлы | Переиндексация | Статус |
 |---|---|---|---|
-| §1 чанки, priority, ASCII-id | [parse_config_xml.py](../scripts/parse_config_xml.py) | обязательна | не начато |
-| §2 нормализация типов | [type_hints.py](../src/mcp_1c_rag/type_hints.py), [test_type_hints.py](../tests/test_type_hints.py) | входит в §1 | модуль готов, интеграция — вместе с §1 |
+| §1 чанки, priority, ASCII-id | [parse_config_xml.py](../scripts/parse_config_xml.py) | обязательна | код реализован (`assign_priority`, `build_chunks` v2, `chunk_id`); переиндексация и приёмка AC1.x — не выполнены |
+| §2 нормализация типов | [type_hints.py](../src/mcp_1c_rag/type_hints.py), [test_type_hints.py](../tests/test_type_hints.py) | входит в §1 | реализовано и интегрировано в `build_chunks` |
 | §3 CommonModules | [parse_config_xml.py](../scripts/parse_config_xml.py), `stats.json` | обязательна | не начато |
 | §4 scoped retrieval | [scoped.py](../src/mcp_1c_rag/scoped.py), [store.py](../src/mcp_1c_rag/store.py), [search_modes.py](../src/mcp_1c_rag/search_modes.py), [server.py](../src/mcp_1c_rag/server.py), [formatting.py](../src/mcp_1c_rag/formatting.py), [config.py](../src/mcp_1c_rag/config.py) | не требуется | **реализовано, 29 тестов** |
 

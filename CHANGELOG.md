@@ -23,14 +23,20 @@
   над `AnyRef`/`DefinedType`, обрезка с маркером `(+N)`. 17 тестов.
 - Конфиг: `MCP_1C_L1_MAX_CHUNKS` (500 по умолчанию, guardrail для L1),
   `MCP_1C_METADATA_OBJECTS` (путь к `objects.jsonl`).
+- §1 ТЗ: `parse_config_xml` — `assign_priority` (high/medium/low), `chunk_id` с
+  ASCII-кодами уровней (`attr`/`tab`/`tab_attr`/`dim`/`res`/`form`/`cmd`/`enum`),
+  `build_chunks` v2 (типы реквизитов в summary через `normalize_type_hint`, `Родитель:`
+  в field-чанках, реквизиты ТЧ внутри чанка секции), поле `priority`/`type_family` в
+  metadata. `scoped.resolve_metadata_id` — id-агностичный резолв legacy-/ascii-id.
+  Требует полной переиндексации `metadata_xml` (не выполнена).
 
 ### Changed
 
 - `search` принимает `focus_*` только для `metadata_xml`/`metadata` (при заданном focus
   коллекция по умолчанию — `metadata_xml`); для BSL-коллекций возвращается ошибка.
 
-_Интеграция `type_hints` в парсер и новые шаблоны чанков (§1–§3 ТЗ) не выполнялись:
-они требуют полной переиндексации `metadata_xml`._
+_§1 реализован в коде, но не применён: переиндексация `metadata_xml` и пересчёт
+метрик v2/v3 остаются за пределами этого коммита._
 
 ## [0.6.0] — 2026-11-09
 

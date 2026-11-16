@@ -11,7 +11,7 @@ from mcp_types import ToolAnnotations
 from pydantic import Field
 
 from mcp_1c_rag import eval_retrieval as eval_mod
-from mcp_1c_rag import merge, search_modes, warmup
+from mcp_1c_rag import merge, scoped, search_modes, warmup
 from mcp_1c_rag import observability as obs
 from mcp_1c_rag import search as legacy_search
 from mcp_1c_rag.config import (
@@ -19,7 +19,7 @@ from mcp_1c_rag.config import (
     COLLECTION_METADATA,
     SEARCH_DEFAULT_MODE,
 )
-from mcp_1c_rag.formatting import format_candidates
+from mcp_1c_rag.formatting import format_candidates, format_scope_header
 from mcp_1c_rag.index_guard import IndexBusy
 from mcp_1c_rag.resources import read_bsl_module, read_metadata_card
 from mcp_1c_rag.router import route_query as route_decision
@@ -43,6 +43,17 @@ _READ_ONLY_TOOL = ToolAnnotations(
     open_world_hint=False,
 )
 
+
+def _focus_label(focus: scoped.Focus | None) -> str:
+    """Человеческая подпись скоупа для строки «Скоуп: …»."""
+    if focus is None:
+        return ""
+    parts = [p for p in (focus.kind_tag, focus.name) if p]
+    label = "/".join(parts) if parts else ""
+    if focus.field:
+        label = f"{label} · {focus.level or 'attr'} {focus.field}" if label else focus.field
+    return label
+
 mcp = MCPServer(
     "1c-mcp-rag-search",
     instructions=(
@@ -53,6 +64,11 @@ mcp = MCPServer(
         "metadata_xml/metadata → XML metadata objects (metadata_xml); "
         "all → both collections merged. "
         "Modes: lexical | vector | hybrid (default) | hybrid_rerank | pearson. "
+        "Metadata scope: pass focus_kind/focus_object/focus_field to search for "
+        "scoped retrieval (L0 exact id -> L1 exact cosine inside the object -> "
+        "L2 filtered hybrid); the answer starts with a Скоуп line naming the path. "
+        "focus_* is accepted only for metadata_xml/metadata (default collection "
+        "when focus is set). "
         "route_query returns tool=search with mode/collection to call. "
         "Each search hit carries a uri: bsl://<path> (whole BSL module) or "
         "metadata://<kind>/<name> (XML metadata object card). Read it as a "
@@ -81,7 +97,48 @@ def search(
         Field(
             description=(
                 "code_proc/code = BSL procedures, metadata_xml/metadata = XML "
-                "metadata objects, all = both merged; empty = code_proc."
+                "metadata objects, all = both merged; empty = code_proc "
+                "(metadata_xml when focus_* is set)."
+            )
+        ),
+    ] = "",
+    focus_kind: Annotated[
+        str,
+        Field(
+            description=(
+                "Optional: metadata kind tag to scope metadata search, e.g. Document, "
+                "Catalog, AccumulationRegister (metadata_xml only)."
+            )
+        ),
+    ] = "",
+    focus_object: Annotated[
+        str,
+        Field(description="Optional: metadata object name to scope the search, e.g. Заказ."),
+    ] = "",
+    focus_field: Annotated[
+        str,
+        Field(
+            description=(
+                "Optional: attribute/tabular-section name or its synonym, e.g. Контрагент "
+                "or Покупатель; resolved through the metadata synonym dictionary."
+            )
+        ),
+    ] = "",
+    focus_level: Annotated[
+        str,
+        Field(
+            description=(
+                "Optional: chunk level inside the object: attr, tab, dim, res, form, cmd, enum, "
+                "module_doc (default attr)."
+            )
+        ),
+    ] = "",
+    priority_floor: Annotated[
+        str,
+        Field(
+            description=(
+                "Optional: high|medium — keep only chunks at or above this priority "
+                "(requires the priority field from the chunking revision)."
             )
         ),
     ] = "",
@@ -91,6 +148,10 @@ def search(
     Pipeline: e5 cosine top-N + global BM25 top-N -> RRF -> optional cross-encoder
     rerank (flashrank, ms-marco-MultiBERT-L-12). Default mode is ``hybrid``.
 
+    Metadata scope: when any ``focus_*`` argument is set, retrieval walks
+    L0 exact chunk id -> L1 exact cosine inside the object -> L2 filtered hybrid,
+    and reports which path resolved the query (``Скоуп: …`` line).
+
     Args:
         query: Natural-language or exact-name query (e.g. "НДС с аванса").
         top_k: How many results to return (default 5).
@@ -98,6 +159,11 @@ def search(
             empty = server default.
         collection: code_proc/code (BSL), metadata_xml/metadata, or all
             (both collections merged); empty = server default (code_proc).
+        focus_kind: metadata kind tag (Document, Catalog, …) for scoped search.
+        focus_object: metadata object name for scoped search.
+        focus_field: attribute name or synonym inside the object.
+        focus_level: chunk level inside the object (default attr).
+        priority_floor: high|medium filter by chunk priority.
     """
     key = (collection or "").strip().lower()
     chosen_mode = (mode or SEARCH_DEFAULT_MODE).strip().lower() or SEARCH_DEFAULT_MODE
@@ -109,8 +175,37 @@ def search(
     error_type: str | None = None
     result_count = 0
     empty = False
+    focus = scoped.Focus(
+        kind_tag=focus_kind.strip(),
+        name=focus_object.strip(),
+        field=focus_field.strip(),
+        level=focus_level.strip(),
+        priority_floor=priority_floor.strip(),
+    )
     try:
         warmup.wait_ready()
+        if not focus.is_empty:
+            if key in ("all", COLLECTION_CODE, "code", "code_proc"):
+                raise ValueError(
+                    "focus_* применим только к коллекции metadata_xml/metadata; "
+                    f"получено collection={collection!r}"
+                )
+            target = _LEGACY_SEARCH_COLLECTIONS.get(key, key) or COLLECTION_METADATA
+            result = scoped.scoped_search(
+                query,
+                focus=focus,
+                top_k=max(1, int(top_k)),
+                mode=(mode or None),
+                collection=target,
+            )
+            result_count = len(result.candidates)
+            empty = result_count == 0
+            header = format_scope_header(
+                resolved_by=result.resolved_by,
+                focus_label=_focus_label(result.focus),
+                notes=result.notes,
+            )
+            return header + "\n\n" + format_candidates(result.candidates)
         if key == "all":
             candidates = merge.merged_search(
                 query, chosen_mode, max(1, int(top_k))
@@ -139,7 +234,7 @@ def search(
         return str(exc)
     except ValueError as exc:
         ok = False
-        error_type = "ValueError"
+        error_type = type(exc).__name__
         return f"{exc}"
     finally:
         obs.record_request(

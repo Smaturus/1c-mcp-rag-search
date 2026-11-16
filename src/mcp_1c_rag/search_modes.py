@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
@@ -73,6 +73,21 @@ def bm25_available() -> bool:
     return default_context.bm25_available()
 
 
+
+def _filters(where: dict | None, id_prefix: str | None) -> dict[str, Any]:
+    """Только заданные фильтры: пустой dict сохраняет прежнюю сигнатуру вызовов.
+
+    Так внешние обёртки и тестовые двойники, не знающие о §4, продолжают
+    работать на путях без фильтрации.
+    """
+    filters: dict[str, Any] = {}
+    if where:
+        filters["where"] = where
+    if id_prefix:
+        filters["id_prefix"] = id_prefix
+    return filters
+
+
 def _prefix_mask(index: Bm25Index, prefix: str) -> np.ndarray:
     """Чистая маска по doc_ids (без модульного кэша; кэш — в SearchContext)."""
     return np.fromiter(
@@ -94,8 +109,13 @@ def bm25_search(
     top_k: int = HYBRID_TOP_K,
     scores: np.ndarray | None = None,
     context: SearchContext | None = None,
+    id_prefix: str | None = None,
 ) -> list[tuple[str, float]]:
-    """Глобальный лексический поиск, ограниченный одной коллекцией."""
+    """Глобальный лексический поиск, ограниченный одной коллекцией.
+
+    ``id_prefix`` сужает выдачу до подобъекта (например,
+    ``metaobj:Document:Заказ:``) — маска по ``doc_ids``, а не фильтр Chroma.
+    """
     if context is None:
         index = get_bm25()
         if scores is None:
@@ -104,6 +124,17 @@ def bm25_search(
         index = context.bm25()
         if scores is None:
             scores = context.masked_bm25_scores(query, collection)
+    if id_prefix:
+        # Копия, чтобы не портить общий массив скоров, разделяемый между вызовами.
+        scores = np.where(
+            np.fromiter(
+                (doc_id.startswith(id_prefix) for doc_id in index.doc_ids),
+                dtype=bool,
+                count=index.n_docs,
+            ),
+            scores,
+            -np.inf,
+        )
     if not np.isfinite(scores).any():
         return []
     n = max(1, min(int(top_k), int(np.isfinite(scores).sum())))
@@ -122,11 +153,13 @@ def lexical_search(
     collection: str = COLLECTION_CODE,
     top_k: int = 5,
     context: SearchContext | None = None,
+    id_prefix: str | None = None,
 ) -> list[Candidate]:
     """Режим ``lexical``: только глобальный BM25 (grep-подобный поиск)."""
-    hits = bm25_search(
-        query, collection=collection, top_k=top_k, context=context
-    )
+    kwargs: dict[str, Any] = {"collection": collection, "top_k": top_k, "context": context}
+    if id_prefix:
+        kwargs["id_prefix"] = id_prefix
+    hits = bm25_search(query, **kwargs)
     if not hits:
         return []
     coll = get_collection(collection)
@@ -157,8 +190,13 @@ def _raw_query(
     *,
     include_embeddings: bool = False,
     query_embedding: list[float] | None = None,
+    where: dict | None = None,
 ) -> dict[str, list]:
-    """Chroma-запрос с сохранением id (нужны для RRF) и, опционально, векторов."""
+    """Chroma-запрос с сохранением id (нужны для RRF) и, опционально, векторов.
+
+    При ``where`` Chroma фильтрует после ANN-поиска, поэтому пул расширяется:
+    узкий фильтр иначе вернёт меньше строк, чем ожидает RRF.
+    """
     from mcp_1c_rag.embeddings import embed_query
 
     coll = get_collection(collection_name)
@@ -169,9 +207,13 @@ def _raw_query(
     if include_embeddings:
         include.append("embeddings")
     emb = query_embedding if query_embedding is not None else embed_query(query)
+    pool = int(top_k)
+    if where:
+        pool = max(pool, min(max(int(top_k) * 5, 50), count))
     raw = coll.query(
         query_embeddings=[emb],
-        n_results=max(1, min(int(top_k), count)),
+        n_results=max(1, min(pool, count)),
+        where=where,
         include=include,
     )
     return {
@@ -189,9 +231,12 @@ def vector_search(
     collection: str = COLLECTION_CODE,
     top_k: int = 5,
     query_embedding: list[float] | None = None,
+    where: dict | None = None,
 ) -> list[Candidate]:
     """Режим ``vector``: только cosine (baseline)."""
-    raw = _raw_query(collection, query, top_k, query_embedding=query_embedding)
+    raw = _raw_query(
+        collection, query, top_k, query_embedding=query_embedding, where=where
+    )
     return [
         Candidate(
             id=doc_id,
@@ -215,18 +260,31 @@ def hybrid_search(
     query_embedding: list[float] | None = None,
     bm25_scores: np.ndarray | None = None,
     context: SearchContext | None = None,
+    where: dict | None = None,
+    id_prefix: str | None = None,
 ) -> list[Candidate]:
-    """Режим ``hybrid``: cosine + BM25, объединённые Reciprocal Rank Fusion."""
-    vector = vector_search(
-        query, collection=collection, top_k=top_k, query_embedding=query_embedding
-    )
-    lexical = bm25_search(
-        query,
-        collection=collection,
-        top_k=top_k,
-        scores=bm25_scores,
-        context=context,
-    )
+    """Режим ``hybrid``: cosine + BM25, объединённые Reciprocal Rank Fusion.
+
+    ``where`` и ``id_prefix`` применяются к **обеим** ветвям до фузии: фильтрация
+    уже слитого списка оставила бы в top-k единицы из нужного скоупа.
+    """
+    vector_kwargs: dict[str, Any] = {
+        "collection": collection,
+        "top_k": top_k,
+        "query_embedding": query_embedding,
+    }
+    if where:
+        vector_kwargs["where"] = where
+    vector = vector_search(query, **vector_kwargs)
+    lexical_kwargs: dict[str, Any] = {
+        "collection": collection,
+        "top_k": top_k,
+        "scores": bm25_scores,
+        "context": context,
+    }
+    if id_prefix:
+        lexical_kwargs["id_prefix"] = id_prefix
+    lexical = bm25_search(query, **lexical_kwargs)
 
     fused = rrf_fuse(
         [[c.id for c in vector], [doc_id for doc_id, _ in lexical]],
@@ -323,6 +381,8 @@ def _search_impl(
     collection: str,
     *,
     context: SearchContext | None = None,
+    where: dict | None = None,
+    id_prefix: str | None = None,
 ) -> list[Candidate]:
     """Прежнее тело search(): режим → top_k без source-dedup."""
     collection = collection or COLLECTION_CODE
@@ -332,19 +392,28 @@ def _search_impl(
             "неизвестный режим "
             f"{chosen!r}; ожидается lexical|vector|hybrid|hybrid_rerank|pearson"
         )
+    if where and chosen == "pearson":
+        raise ValueError("режим pearson не поддерживает where: используйте hybrid/vector")
     top_k = max(1, int(top_k))
 
     if chosen == "lexical":
         return lexical_search(
-            query, collection=collection, top_k=top_k, context=context
+            query, collection=collection, top_k=top_k, context=context,
+            **_filters(None, id_prefix),
         )
     if chosen == "vector":
-        return vector_search(query, collection=collection, top_k=top_k)[:top_k]
+        return vector_search(
+            query, collection=collection, top_k=top_k, **_filters(where, None)
+        )[:top_k]
     if chosen == "pearson":
         return pearson_search(query, collection=collection, top_k=top_k)
     if chosen == "hybrid":
         return hybrid_search(
-            query, collection=collection, top_k=top_k, context=context
+            query,
+            collection=collection,
+            top_k=top_k,
+            context=context,
+            **_filters(where, id_prefix),
         )[:top_k]
 
     from mcp_1c_rag.rerank import rerank
@@ -354,6 +423,7 @@ def _search_impl(
         collection=collection,
         top_k=max(RERANK_CANDIDATES, top_k),
         context=context,
+        **_filters(where, id_prefix),
     )
     return rerank(query, candidates, top_k=top_k)
 
@@ -367,6 +437,8 @@ def _hybrid_search_with_dedup(
     pool_multiplier: int,
     total: int,
     context: SearchContext | None = None,
+    where: dict | None = None,
+    id_prefix: str | None = None,
 ) -> list[Candidate]:
     """Hybrid + source cap: один embed, один BM25.scores, Chroma при росте пула."""
     from mcp_1c_rag.embeddings import embed_query
@@ -388,6 +460,7 @@ def _hybrid_search_with_dedup(
             query_embedding=qvec,
             bm25_scores=scores,
             context=context,
+            **_filters(where, id_prefix),
         )
         candidates = fused[:pool]
         capped = cap_by_source(candidates, max_per_source)
@@ -410,6 +483,8 @@ def search(
     max_per_source: int = MAX_PER_SOURCE,
     pool_multiplier: int = DEDUP_START_MULTIPLIER,
     context: SearchContext | None = None,
+    where: dict | None = None,
+    id_prefix: str | None = None,
 ) -> list[Candidate]:
     """Единая точка входа: режим → top_k; опционально cap по source + backfill.
 
@@ -419,7 +494,9 @@ def search(
     top_k = max(1, int(top_k))
     collection = collection or COLLECTION_CODE
     if max_per_source <= 0:
-        return _search_impl(query, top_k, mode, collection, context=context)
+        return _search_impl(
+            query, top_k, mode, collection, context=context, **_filters(where, id_prefix)
+        )
 
     chosen = (mode or SEARCH_DEFAULT_MODE).strip().lower()
     if context is None:
@@ -435,6 +512,7 @@ def search(
             pool_multiplier=pool_multiplier,
             total=total,
             context=context,
+            **_filters(where, id_prefix),
         )
 
     # Прочие режимы: iterative_dedup; qvec кэшируем через замыкание где возможно.
@@ -445,16 +523,20 @@ def search(
     def fetch(pool: int) -> list[Candidate]:
         if chosen == "vector":
             return vector_search(
-                query, collection=collection, top_k=pool, query_embedding=qvec
+                query, collection=collection, top_k=pool, query_embedding=qvec,
+                **_filters(where, None),
             )[:pool]
         if chosen == "lexical":
             return lexical_search(
-                query, collection=collection, top_k=pool, context=context
+                query, collection=collection, top_k=pool, context=context,
+                **_filters(None, id_prefix),
             )
         if chosen == "pearson":
             return pearson_search(query, collection=collection, top_k=pool)
         # hybrid_rerank: полный _search_impl (rerank зависит от размера пула)
-        return _search_impl(query, pool, mode, collection, context=context)
+        return _search_impl(
+            query, pool, mode, collection, context=context, **_filters(where, id_prefix)
+        )
 
     return iterative_dedup(
         fetch,

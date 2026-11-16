@@ -5,8 +5,43 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from mcp_1c_rag import uris
 from mcp_1c_rag.models import Candidate
+
+# Человеческие подписи путей разрешения (scoped retrieval, §4 ТЗ).
+_RESOLVED_BY = {
+    "exact_id": "точное совпадение по id чанка",
+    "object_scope": "точный косинус внутри объекта",
+    "object_filtered": "hybrid с фильтром по объекту",
+    "global": "глобальный поиск без фильтра",
+}
+
+_NOTE_LABELS = {
+    "no_focus": "focus не задан",
+    "focus_incomplete": "в focus нет имени объекта",
+    "object_kind_ambiguous": "имя объекта встречается в нескольких видах",
+    "exact_id_miss": "точный id не найден, переход к скоупу объекта",
+    "synonym_resolved": "синоним поля разрешён в каноническое имя",
+    "synonym_ambiguous": "синоним неоднозначен, точный путь отключён",
+    "object_scope_empty": "в объекте нет чанков под фильтр",
+}
+
+
+def format_scope_header(
+    *,
+    resolved_by: str,
+    focus_label: str = "",
+    notes: Sequence[str] = (),
+) -> str:
+    """Строка происхождения результата: какой уровень лестницы сработал и почему."""
+    path = _RESOLVED_BY.get(resolved_by, resolved_by)
+    header = f"Скоуп: {focus_label} — {path}" if focus_label else f"Скоуп: {path}"
+    if notes:
+        labels = ", ".join(_NOTE_LABELS.get(note, note) for note in notes)
+        header += f"\nЗаметки: {labels}"
+    return header
 
 
 def format_candidates(candidates: list[Candidate]) -> str:
@@ -34,4 +69,4 @@ def format_candidates(candidates: list[Candidate]) -> str:
     return "\n\n---\n\n".join(blocks)
 
 
-__all__ = ["format_candidates"]
+__all__ = ["format_candidates", "format_scope_header"]

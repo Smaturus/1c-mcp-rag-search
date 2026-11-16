@@ -112,3 +112,18 @@ RERANK_CANDIDATES = int(os.environ.get("MCP_1C_RERANK_CANDIDATES", "20"))
 # Source-level diversity: max chunks per file in search() results.
 # Default 2 (accepted by Task 5); set 0 to disable dedup.
 MAX_PER_SOURCE = int(os.environ.get("MCP_1C_MAX_PER_SOURCE", "2"))
+
+# --- Scoped retrieval over XML metadata (docs/TZ_METADATA_RAG.md, §4) -----
+# L1 (exact cosine over one object's chunks) is used while the object has at most
+# this many chunks; above it the filtered hybrid path (L2) takes over. Measured
+# max on the current dump is 113 chunks per object, so the default is a guardrail
+# against future heavy dumps rather than a latency optimisation.
+L1_MAX_CHUNKS = int(os.environ.get("MCP_1C_L1_MAX_CHUNKS", "500"))
+# Parsed metadata objects; the synonym dictionary for `focus.field` is built
+# from it lazily (field-level synonyms are not stored in chunk metadata).
+METADATA_OBJECTS_PATH = Path(
+    os.environ.get(
+        "MCP_1C_METADATA_OBJECTS",
+        str(DATA_DIR / "metadata_xml" / "objects.jsonl"),
+    )
+)

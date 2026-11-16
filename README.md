@@ -10,13 +10,13 @@
 
 | Показатель | Значение |
 | --- | --- |
-| Индекс | **179 586** чанков: 154 560 кода (нарезка по процедурам) + 25 026 метаданных (XML) |
-| Лексический индекс | глобальный BM25: 179 586 документов, 236 320 термов, **81 МБ** (`data/bm25_all`, локально) |
+| Индекс | **193 711** чанков: 154 560 кода (нарезка по процедурам) + 39 151 метаданных (XML) |
+| Лексический индекс | глобальный BM25: 193 711 документов, 237 249 термов, **84 МБ** (`data/bm25_all`, локально) |
 | Качество, v2 dev (nDCG@10) | **hybrid 0.442 ± 0.012** против **vector 0.331 ± 0.028**; Δ = −0.112, CI [−0.184; −0.038], p = **0.0037** |
 | Качество, v3 hold-out | hybrid 0.217 ± 0.015, vector 0.208 ± 0.020; p = 0.635 — не хуже (исторический расчёт на 71 code-запросе; текущий `--scope code` — 64) |
 | Diversity, v2/v3/v4 (nDCG@10 Δ) | **+0.028 / +0.003 / +0.012**; unique sources **5.86→7.37 / 6.72→7.97 / 5.21→7.47**; latency 48→54 мс (1.115×) |
 | Латентность (CPU) | **50–105 мс** `vector`, **100–120 мс** `hybrid`, ~2,4 с `hybrid_rerank`; с dedup — ~50–55 мс (same-process, без MCP round-trip) |
-| Инженерные проверки | **304 теста**, `ruff` — 0, `mypy` — 0 ошибок (37 source-файлов), гейт сложности, CI 3.11/3.12 |
+| Инженерные проверки | **308 тестов**, `ruff` — 0, `mypy` — 0 ошибок (37 source-файлов), гейт сложности, CI 3.11/3.12 |
 
 
 ## Задача
@@ -29,7 +29,7 @@
 flowchart LR
     Q[query] --> E[e5-small<br/>«query: »]
     E --> C[Chroma cosine<br/>top-N]
-    Q --> B[BM25 индекс<br/>179 586 чанков<br/>code_proc + metadata_xml]
+    Q --> B[BM25 индекс<br/>193 711 чанков<br/>code_proc + metadata_xml]
     B --> BT[BM25<br/>top-N]
     C --> R{RRF<br/>k=60}
     BT --> R
@@ -39,7 +39,7 @@ flowchart LR
     RR --> OUT
 ```
 
-Cosine по e5-small и глобальный BM25 по 179 586 чанкам двух коллекций (`code_proc` + `metadata_xml`) объединяются по рангам через RRF. Cross-encoder подключается опционально вторым этапом. Устройство — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Cosine по e5-small и глобальный BM25 по 193 711 чанкам двух коллекций (`code_proc` + `metadata_xml`) объединяются по рангам через RRF. Cross-encoder подключается опционально вторым этапом. Устройство — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Быстрый старт
 
@@ -144,7 +144,7 @@ Scoped retrieval (`docs/TZ_METADATA_RAG.md`, §4) отвечает строко�
 
 - **RRF по рангам**: `score(d) = Σ 1/(k_rrf + rank_i(d))`, `k_rrf = 60`.
 
-- **Глобальный BM25** по 179 586 чанкам: собственный инвертированный индекс.
+- **Глобальный BM25** по 193 711 чанкам: собственный инвертированный индекс.
 
 - **Токенизация под 1С**: кириллица, цифры, дефисные коды, CamelCase/snake_case с сохранением исходного токена (ADR 0010).
 
@@ -182,7 +182,7 @@ python -c "from mcp_1c_rag.search_modes import search; print(search('НДС с �
 
 Парный тест (n = 70): Δ nDCG@10 (`vector` − `hybrid`) = **−0.112**, CI **[−0.184; −0.038]**, p = **0.0037**, побед/ничьих/поражений — 22/22/26.
 
-**v3 hold-out, 71 code-запрос (исторический расчёт; текущий `--scope code` — 64), 3 прогона:** `hybrid` 0.217 ± 0.015, `vector` 0.208 ± 0.020, `pearson` 0.229 ± 0.019, `lexical` 0.218; Δ = −0.0097, p = 0.635 — не значимо. **Метаданные:** XML-выгрузка (25 026 чанков) даёт BM25 Hit@3 **99,7 %** против 93,0 % у текстового отчёта.
+**v3 hold-out, 71 code-запрос (исторический расчёт; текущий `--scope code` — 64), 3 прогона:** `hybrid` 0.217 ± 0.015, `vector` 0.208 ± 0.020, `pearson` 0.229 ± 0.019, `lexical` 0.218; Δ = −0.0097, p = 0.635 — не значимо. **Метаданные:** XML-выгрузка (39 151 чанков после §1) давала BM25 Hit@3 **99,7 %** до §1 — пересчёт после переиндексации в очереди.
 
 Source-dedup (live, 2026-11-06): `max_per_source=2` против `0`, pool=30, same-process harness. nDCG@10 Δ **+0.0275 / +0.0030 / +0.0119**; recall@10 Δ **+0.071 / +0.008 / +0.030**; unique_sources@10 **+1.51 / +1.25 / +2.26**; latency **48.1→53.6 мс** (1.115×). Детали — локальные заметки `data/local_notes/algo_glm5/final_decision.md` (в git не входят).
 
@@ -192,7 +192,7 @@ Source-dedup (live, 2026-11-06): `max_per_source=2` против `0`, pool=30, s
 
 | Параметр | Значение |
 | --- | --- |
-| Корпус | `code_proc` 154 560 + `metadata_xml` 25 026 в `data/chroma_xml` (локально) |
+| Корпус | `code_proc` 154 560 + `metadata_xml` 39 151 в `data/chroma_xml` (локально) |
 | Embedding | `intfloat/multilingual-e5-small`, 384 измерения, 512 токенов, префиксы `query:`/`passage:` |
 | HNSW | cosine (`store.py`) |
 | BM25 | собственный индекс (`bm25.py`), `k1=1.5`, `b=0.75` |
@@ -222,7 +222,7 @@ python -c "import asyncio; from mcp_1c_rag import server; print(sorted(t.name fo
 ## Разработка и качество
 
 ```powershell
-pytest -q        # 304 теста (ML-стек не требуется: импорты ленивые)
+pytest -q        # 308 тестов (ML-стек не требуется: импорты ленивые)
 ruff check .     # линтер
 mypy             # типы (37 source-файлов)
 python scripts\check_complexity.py   # гейт сложности (radon)
@@ -237,7 +237,7 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)): `ruff` + `mypy` + г�
 | Сложность (`radon`) | средняя ≤ 6, блоки > 20 только из baseline, MI ≥ 20 | **4.21 (A)**, 301 блок |
 | Baseline сложных функций | не расти, только сокращать | 2 записи: `evaluate_retrieval` (33), `index_metadata` (30) |
 | Покрытие | floor 25 %, цель 60 % | **69,5 %** (floor пройден) |
-| Unit-тесты | не уменьшать | **304** |
+| Unit-тесты | не уменьшать | **308** |
 
 
 ## Структура
@@ -247,7 +247,7 @@ src/mcp_1c_rag/      37 source-файлов: server, search_modes, scoped, type_
                      bm25, rrf, rerank, router, chunking*, embeddings, store,
                      formatting, metrics, index_guard, dedup
 scripts/             сборка индексов, eval, диагностика
-tests/               304 теста
+tests/               308 тестов
 docs/                ARCHITECTURE.md, EVALUATION.md, TZ_METADATA_RAG.md,
                      HISTORY.md, adr/
 data/eval/           gold-set и отчёты (индекс — data/eval/README.md)

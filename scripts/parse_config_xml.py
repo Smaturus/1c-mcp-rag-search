@@ -27,6 +27,8 @@ from xml.etree import ElementTree as etree  # stdlib: no extra dependency
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from mcp_1c_rag.type_hints import normalize_type_hint, type_family  # noqa: E402
+
 OUT_DIR = ROOT / "data" / "metadata_xml"
 LEXICON = ROOT / "data" / "lexicon" / "names.json"
 
@@ -194,82 +196,239 @@ def parse_object(xml_path: Path) -> dict[str, Any] | None:
     }
 
 
-def _type_hint(entry: dict[str, Any]) -> str:
-    if entry["types"]:
-        return ", ".join(entry["types"][:4])
-    return "—"
+# Коды уровней в id чанка (ASCII); русская метка — в metadata.level_ru.
+_LEVEL_CODES = {
+    "реквизит": "attr",
+    "ТЧ": "tab",
+    "измерение": "dim",
+    "ресурс": "res",
+    "форма": "form",
+    "команда": "cmd",
+    "значение": "enum",
+}
+_SUMMARY_HEAD = 8
+_TAB_HEAD = 3
+_CORE_KINDS = frozenset({"Document", "Catalog", "AccumulationRegister", "InformationRegister"})
+
+
+def assign_priority(
+    level: str,
+    types: list[str],
+    kind_tag: str,
+    *,
+    has_context: bool = False,
+    is_module_doc: bool = False,
+) -> str:
+    """Приоритет чанка: high | medium | low (docs/TZ_METADATA_RAG.md, §1.5).
+
+    Измерения/ресурсы регистров и ссылочные реквизиты — high; команды и значения
+    перечислений — low; остальное — medium (без типа и контекста — low).
+    """
+    if is_module_doc:
+        return "high"
+    if level in {"измерение", "ресурс"}:
+        return "high"
+    if type_family(types) == "ref":
+        return "high"
+    if level == "object":
+        return "high" if kind_tag in _CORE_KINDS else "medium"
+    if level in {"команда", "значение"}:
+        return "low"
+    return "medium" if (has_context or types) else "low"
+
+
+def chunk_id(kind: str, name: str, code: str = "", field: str = "", section: str = "") -> str:
+    """ASCII-id чанка: ``metaobj:<Kind>:<Name>[:<code>[:<section>[:<field>]]]``.
+
+    ``kind``/``name`` не транслитерируются — это исходные идентификаторы, по
+    которым строится exact-id L0 (§4); ASCII-кодируются только токены уровня.
+    """
+    parts = [f"metaobj:{kind}:{name}"]
+    if code:
+        parts.append(code)
+    if section:
+        parts.append(section)
+    if field:
+        parts.append(field)
+    return ":".join(parts)
 
 
 def build_chunks(record: dict[str, Any]) -> list[dict[str, Any]]:
-    head = f"{record['kind_ru']} · {record['name']}"
+    kind_tag = record["kind"]
+    kind_ru = record["kind_ru"]
+    name = record["name"]
+
+    def _label(entry: dict[str, Any]) -> str:
+        hint = normalize_type_hint(entry["types"])
+        return f"{entry['name']} ({hint})" if hint != "—" else str(entry["name"])
+
+    def _collapse(items: list[str], head: int) -> str:
+        text = ", ".join(items[:head])
+        if len(items) > head:
+            text += f" … (+{len(items) - head})"
+        return text
+
+    summary: list[str] = []
+    head = f"{kind_ru} · {name}"
     if record["synonym"]:
         head += f" ({record['synonym']})"
-    summary = [
-        head,
-        f"Комментарий: {record['comment']}" if record["comment"] else "",
-        "Реквизиты: " + ", ".join(a["name"] for a in record["attributes"]) if record["attributes"] else "",
-        "ТЧ: " + ", ".join(t["name"] for t in record["tabular_sections"]) if record["tabular_sections"] else "",
-        "Измерения: " + ", ".join(d["name"] for d in record["dimensions"]) if record["dimensions"] else "",
-        "Ресурсы: " + ", ".join(r["name"] for r in record["resources"]) if record["resources"] else "",
-        "Формы: " + ", ".join(f["name"] for f in record["forms"]) if record["forms"] else "",
-        "Команды: " + ", ".join(c["name"] for c in record["commands"]) if record["commands"] else "",
-        "Значения: " + ", ".join(record["enum_values"]) if record["enum_values"] else "",
-    ]
-    text = "\n".join(line for line in summary if line)
-    chunks = [
+    summary.append(head)
+    if record["comment"]:
+        summary.append(f"Назначение: {record['comment']}")
+    if record["attributes"]:
+        summary.append(
+            f"Реквизиты ({len(record['attributes'])}): "
+            + _collapse([_label(a) for a in record["attributes"]], _SUMMARY_HEAD)
+        )
+    tabs: list[str] = []
+    for section in record["tabular_sections"]:
+        inner = section.get("attributes", [])
+        tabs.append(
+            f"{section['name']} [{_collapse([_label(a) for a in inner], _TAB_HEAD)}]"
+            if inner
+            else str(section["name"])
+        )
+    if tabs:
+        summary.append(f"ТЧ ({len(tabs)}): " + "; ".join(tabs))
+    if record["dimensions"]:
+        summary.append(
+            f"Измерения ({len(record['dimensions'])}): "
+            + _collapse([_label(d) for d in record["dimensions"]], _SUMMARY_HEAD)
+        )
+    if record["resources"]:
+        summary.append(
+            f"Ресурсы ({len(record['resources'])}): "
+            + _collapse([_label(r) for r in record["resources"]], _SUMMARY_HEAD)
+        )
+    counts: list[str] = []
+    if record["forms"]:
+        counts.append(f"Форм: {len(record['forms'])}")
+    if record["commands"]:
+        counts.append(f"Команд: {len(record['commands'])}")
+    if record["enum_values"]:
+        counts.append(f"Значений: {len(record['enum_values'])}")
+    if counts:
+        summary.append(" · ".join(counts))
+
+    chunks: list[dict[str, Any]] = [
         {
-            "id": f"metaobj:{record['kind']}:{record['name']}",
-            "text": text,
+            "id": chunk_id(kind_tag, name),
+            "text": "\n".join(summary),
             "metadata": {
-                "kind": record["kind_ru"],
-                "name": record["name"],
+                "kind": kind_ru,
+                "kind_tag": kind_tag,
+                "name": name,
                 "synonym": record["synonym"],
-                "kind_tag": record["kind"],
                 "level": "object",
-                "source": f"{record['kind']}/{record['name']}.xml",
+                "level_ru": "объект",
+                "priority": assign_priority("object", [], kind_tag),
+                "source": record["source_file"],
             },
         }
     ]
 
-    def add(level: str, name: str, synonym: str, types: str) -> None:
-        if not name:
+    def _field_meta(
+        level: str,
+        field: str,
+        synonym: str,
+        comment: str,
+        types: list[str],
+        *,
+        code: str,
+        section: str = "",
+    ) -> None:
+        if not field:
             return
-        line = f"{record['kind_ru']} {record['name']} · {level} {name}"
+        hint = normalize_type_hint(types)
+        line = f"{kind_ru} {name} · {level} {field}"
         if synonym:
             line += f" ({synonym})"
-        if types and types != "—":
-            line += f" · тип: {types}"
+        if hint != "—":
+            line += f" · тип: {hint}"
+        line += f"\nРодитель: {kind_ru} {name}"
+        if comment:
+            line += f"\nКомментарий: {comment}"
         chunks.append(
             {
-                "id": f"metaobj:{record['kind']}:{record['name']}:{level}:{name}",
+                "id": chunk_id(kind_tag, name, code, field, section),
                 "text": line,
                 "metadata": {
-                    "kind": record["kind_ru"],
-                    "kind_tag": record["kind"],
-                    "name": record["name"],
-                    "level": level,
-                    "field": name,
-                    "source": f"{record['kind']}/{record['name']}.xml",
+                    "kind": kind_ru,
+                    "kind_tag": kind_tag,
+                    "name": name,
+                    "level": code,
+                    "level_ru": level,
+                    "field": field,
+                    "synonym": synonym,
+                    "type_family": type_family(types),
+                    "priority": assign_priority(
+                        level, types, kind_tag, has_context=bool(synonym or comment)
+                    ),
+                    "source": record["source_file"],
                 },
             }
         )
 
     for attribute in record["attributes"]:
-        add("реквизит", attribute["name"], attribute["synonym"], _type_hint(attribute))
+        _field_meta(
+            "реквизит", attribute["name"], attribute["synonym"], attribute["comment"],
+            attribute["types"], code="attr",
+        )
     for section in record["tabular_sections"]:
-        add("ТЧ", section["name"], section["synonym"], "—")
-        for attribute in section.get("attributes", []):
-            add(f"ТЧ {section['name']}", attribute["name"], attribute["synonym"], _type_hint(attribute))
+        sname = section["name"]
+        if not sname:
+            continue
+        inner = section.get("attributes", [])
+        line = f"{kind_ru} {name} · ТЧ {sname}"
+        if section["synonym"]:
+            line += f" ({section['synonym']})"
+        line += f"\nРодитель: {kind_ru} {name}"
+        if inner:
+            line += "\nРеквизиты ТЧ: " + _collapse([_label(a) for a in inner], 6)
+        chunks.append(
+            {
+                "id": chunk_id(kind_tag, name, "tab", sname),
+                "text": line,
+                "metadata": {
+                    "kind": kind_ru,
+                    "kind_tag": kind_tag,
+                    "name": name,
+                    "level": "tab",
+                    "level_ru": "ТЧ",
+                    "field": sname,
+                    "synonym": section["synonym"],
+                    "type_family": "none",
+                    "priority": assign_priority(
+                        "ТЧ", [], kind_tag, has_context=bool(section["synonym"])
+                    ),
+                    "source": record["source_file"],
+                },
+            }
+        )
+        for attribute in inner:
+            _field_meta(
+                f"ТЧ {sname}", attribute["name"], attribute["synonym"],
+                attribute["comment"], attribute["types"], code="tab_attr", section=sname,
+            )
     for dimension in record["dimensions"]:
-        add("измерение", dimension["name"], dimension["synonym"], _type_hint(dimension))
+        _field_meta(
+            "измерение", dimension["name"], dimension["synonym"], dimension["comment"],
+            dimension["types"], code="dim",
+        )
     for resource in record["resources"]:
-        add("ресурс", resource["name"], resource["synonym"], _type_hint(resource))
+        _field_meta(
+            "ресурс", resource["name"], resource["synonym"], resource["comment"],
+            resource["types"], code="res",
+        )
     for form in record["forms"]:
-        add("форма", form["name"], "", form["type"])
+        _field_meta("форма", form["name"], "", "", [form.get("type", "")], code="form")
     for command in record["commands"]:
-        add("команда", command["name"], command["synonym"], "—")
+        _field_meta(
+            "команда", command["name"], command["synonym"], command["comment"],
+            command["types"], code="cmd",
+        )
     for value in record["enum_values"]:
-        add("значение", value, "", "—")
+        _field_meta("значение", value, "", "", [], code="enum")
     return chunks
 
 

@@ -40,6 +40,7 @@ LEVEL_VALUES: Mapping[str, tuple[str, ...]] = {
     "object": ("object", "объект"),
     "attr": ("attr", "реквизит"),
     "tab": ("tab", "ТЧ"),
+    "tab_attr": ("tab_attr",),
     "dim": ("dim", "измерение"),
     "res": ("res", "ресурс"),
     "form": ("form", "форма"),
@@ -227,6 +228,35 @@ def candidate_ids(focus: Focus, *, prefix: str | None = None) -> list[str]:
     return [f"{head}:{level}:{focus.field}" for level in levels]
 
 
+def resolve_metadata_id(raw_id: str, collection: Any) -> str | None:
+    """Канонический id чанка по legacy-/ascii-строке (id-агностичный lookup).
+
+    Chroma хранит id как непрозрачную строку, поэтому резолв идёт по структуре
+    ``metaobj:<Kind>:<Name>[:<level>[:<field>]]`` и по metadata-полям, а не по
+    перебору id. Русские legacy-токены уровня и ASCII-коды принимаются
+    одинаково (``LEVEL_VALUES``). Возвращает ``None`` при промахе — вызывающий
+    деградирует к скоупу объекта (L1), а не к ошибке.
+    """
+    if not raw_id.startswith("metaobj:"):
+        return None
+    parts = raw_id.split(":")
+    if len(parts) < 3 or not parts[1] or not parts[2]:
+        return None
+    kind_tag, name = parts[1], parts[2]
+    clauses: list[dict[str, Any]] = [
+        {"kind_tag": kind_tag},
+        {"name": name},
+    ]
+    if len(parts) >= 4 and parts[3]:
+        values = LEVEL_VALUES.get(parts[3], (parts[3],))
+        clauses.append({"level": {"$in": list(values)}})
+    if len(parts) >= 5 and parts[4]:
+        clauses.append({"field": parts[4]})
+    where = {"$and": clauses} if len(clauses) > 1 else clauses[0]
+    records = store.get_records(collection, where=where, limit=1)
+    return records[0]["id"] if records else None
+
+
 @dataclass
 class ScopedResult:
     """Результат лестницы: кандидаты + происхождение + применённый фильтр."""
@@ -366,5 +396,6 @@ __all__ = [
     "load_focus_index",
     "object_id_prefix",
     "resolve_focus",
+    "resolve_metadata_id",
     "scoped_search",
 ]

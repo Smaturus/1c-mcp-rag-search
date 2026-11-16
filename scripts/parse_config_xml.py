@@ -159,12 +159,18 @@ def parse_object(xml_path: Path) -> dict[str, Any] | None:
                 attributes.append(_field(entry))
             elif tag == "TabularSection":
                 section = _field(entry)
-                section["attributes"] = [_field(item) for item in _findall(entry, "Attribute")]
+                # Реквизиты ТЧ лежат под TabularSection/ChildObjects/Attribute,
+                # а не прямыми детьми <TabularSection>.
+                section_child_objects = _find(entry, "ChildObjects")
+                section["attributes"] = [
+                    _field(item) for item in _findall(section_child_objects, "Attribute")
+                ]
                 tabular.append(section)
             elif tag == "Form":
                 forms.append(
                     {
-                        "name": _text(_find(props, "Name")),
+                        # Имя формы — текст самого элемента <Form>Имя</Form>.
+                        "name": _text(entry) or _text(_find(props, "Name")),
                         "type": _text(_find(props, "FormType")) or "Managed",
                     }
                 )
@@ -207,7 +213,7 @@ _LEVEL_CODES = {
     "значение": "enum",
 }
 _SUMMARY_HEAD = 8
-_TAB_HEAD = 3
+_TAB_HEAD = 2
 _CORE_KINDS = frozenset({"Document", "Catalog", "AccumulationRegister", "InformationRegister"})
 
 
@@ -274,7 +280,7 @@ def build_chunks(record: dict[str, Any]) -> list[dict[str, Any]]:
         head += f" ({record['synonym']})"
     summary.append(head)
     if record["comment"]:
-        summary.append(f"Назначение: {record['comment']}")
+        summary.append(f"Назначение: {record['comment'][:200]}")
     if record["attributes"]:
         summary.append(
             f"Реквизиты ({len(record['attributes'])}): "
@@ -289,7 +295,7 @@ def build_chunks(record: dict[str, Any]) -> list[dict[str, Any]]:
             else str(section["name"])
         )
     if tabs:
-        summary.append(f"ТЧ ({len(tabs)}): " + "; ".join(tabs))
+        summary.append(f"ТЧ ({len(tabs)}): " + _collapse(tabs, _SUMMARY_HEAD))
     if record["dimensions"]:
         summary.append(
             f"Измерения ({len(record['dimensions'])}): "
@@ -300,20 +306,26 @@ def build_chunks(record: dict[str, Any]) -> list[dict[str, Any]]:
             f"Ресурсы ({len(record['resources'])}): "
             + _collapse([_label(r) for r in record["resources"]], _SUMMARY_HEAD)
         )
+    if record["enum_values"]:
+        summary.append(
+            f"Значения ({len(record['enum_values'])}): "
+            + _collapse(record["enum_values"], _SUMMARY_HEAD)
+        )
     counts: list[str] = []
     if record["forms"]:
         counts.append(f"Форм: {len(record['forms'])}")
     if record["commands"]:
         counts.append(f"Команд: {len(record['commands'])}")
-    if record["enum_values"]:
-        counts.append(f"Значений: {len(record['enum_values'])}")
     if counts:
         summary.append(" · ".join(counts))
 
+    summary_text = "\n".join(summary)
+    if len(summary_text) > 1400:
+        summary_text = summary_text[:1400]
     chunks: list[dict[str, Any]] = [
         {
             "id": chunk_id(kind_tag, name),
-            "text": "\n".join(summary),
+            "text": summary_text,
             "metadata": {
                 "kind": kind_ru,
                 "kind_tag": kind_tag,

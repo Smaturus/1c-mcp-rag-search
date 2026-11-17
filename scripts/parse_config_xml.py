@@ -27,6 +27,7 @@ from xml.etree import ElementTree as etree  # stdlib: no extra dependency
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from mcp_1c_rag.chunking import read_text_file  # noqa: E402
 from mcp_1c_rag.type_hints import normalize_type_hint, type_family  # noqa: E402
 
 OUT_DIR = ROOT / "data" / "metadata_xml"
@@ -185,7 +186,7 @@ def parse_object(xml_path: Path) -> dict[str, Any] | None:
                 if value_name:
                     enum_values.append(value_name)
 
-    return {
+    record: dict[str, Any] = {
         "kind": kind_tag,
         "kind_ru": OBJECT_KINDS.get(kind_tag, kind_tag),
         "name": name,
@@ -200,6 +201,13 @@ def parse_object(xml_path: Path) -> dict[str, Any] | None:
         "enum_values": enum_values,
         "source_file": str(xml_path.name),
     }
+    if kind_tag == "CommonModule":
+        body_path = module_body_path(xml_path)
+        module_text = read_text_file(body_path) if body_path.is_file() else ""
+        record["module_text"] = module_text
+        record["module_doc"] = module_doc(record["comment"], module_text)
+        record["module_doc_chars"] = len(record["module_doc"])
+    return record
 
 
 # Коды уровней в id чанка (ASCII); русская метка — в metadata.level_ru.
@@ -215,6 +223,100 @@ _LEVEL_CODES = {
 _SUMMARY_HEAD = 8
 _TAB_HEAD = 2
 _CORE_KINDS = frozenset({"Document", "Catalog", "AccumulationRegister", "InformationRegister"})
+
+
+COMMON_MODULE_DOC_THRESHOLD = 200
+_DOC_DIRECTIVE = re.compile(r"^[ \t]*#[ \t]*doc:[ \t]*(?P<body>.+)$", re.MULTILINE)
+_LINE_COMMENT = re.compile(r"^[ \t]*//[ \t]?(?P<body>.*)$")
+_MEMBER_LINE = re.compile(r"^\s*(Процедура|Функция)\s+[A-Za-zА-Яа-я_][\w]*")
+
+
+def module_body_path(xml_path: Path) -> Path:
+    """Путь к Module.bsl для <Root>/CommonModules/<Name>.xml."""
+    return xml_path.with_suffix("") / "Ext" / "Module.bsl"
+
+
+def extract_doc_directives(module_text: str) -> list[str]:
+    """Строки ``# doc: …`` из тела модуля."""
+    return [m.group("body").strip() for m in _DOC_DIRECTIVE.finditer(module_text)]
+
+
+def extract_header_comment(module_text: str, max_lines: int = 80) -> list[str]:
+    """Первый непрерывный блок ``//``-комментариев в начале модуля."""
+    collected: list[str] = []
+    for line in module_text.splitlines()[:max_lines]:
+        stripped = line.strip()
+        if not stripped:
+            if collected:
+                break
+            continue
+        match = _LINE_COMMENT.match(stripped)
+        if not match:
+            break
+        collected.append(match.group("body").strip())
+    return collected
+
+
+def module_doc(properties_comment: str, module_text: str) -> str:
+    """Склеенная документация модуля: <Comment> + ``# doc:`` + шапка."""
+    parts: list[str] = []
+    if properties_comment.strip():
+        parts.append(properties_comment.strip())
+    directives = extract_doc_directives(module_text)
+    parts.extend(directives)
+    if not directives:
+        parts.extend(extract_header_comment(module_text))
+    return " ".join(part for part in parts if part)
+
+
+def should_index_module(
+    properties_comment: str,
+    module_text: str,
+    *,
+    threshold: int = COMMON_MODULE_DOC_THRESHOLD,
+) -> bool:
+    """Индексировать общий модуль, если суммарной документации > threshold символов."""
+    return len(module_doc(properties_comment, module_text)) > threshold
+
+
+def count_module_members(module_text: str) -> tuple[int, int]:
+    """Число процедур/функций и экспортных среди них."""
+    procedures = 0
+    exported = 0
+    for line in module_text.splitlines():
+        stripped = line.strip()
+        if _MEMBER_LINE.match(stripped):
+            procedures += 1
+            if "Экспорт" in stripped:
+                exported += 1
+    return procedures, exported
+
+
+def build_module_doc_chunk(record: dict[str, Any]) -> dict[str, Any]:
+    """Чанк документированного общего модуля (level=module_doc, priority=high)."""
+    procedures, exported = count_module_members(record.get("module_text", ""))
+    head = f"ОбщийМодуль · {record['name']}"
+    if record["synonym"]:
+        head += f" ({record['synonym']})"
+    lines = [
+        head,
+        f"Назначение: {record.get('module_doc', '')[:600]}",
+        f"Процедур: {procedures} · Экспортных: {exported}",
+    ]
+    return {
+        "id": f"metaobj:{record['kind']}:{record['name']}:module_doc",
+        "text": "\n".join(lines),
+        "metadata": {
+            "kind": record["kind_ru"],
+            "kind_tag": record["kind"],
+            "name": record["name"],
+            "level": "module_doc",
+            "level_ru": "module_doc",
+            "priority": "high",
+            "type_family": "none",
+            "source": f"{record['kind']}/{record['name']}.xml",
+        },
+    }
 
 
 def assign_priority(
@@ -334,7 +436,7 @@ def build_chunks(record: dict[str, Any]) -> list[dict[str, Any]]:
                 "level": "object",
                 "level_ru": "объект",
                 "priority": assign_priority("object", [], kind_tag),
-                "source": record["source_file"],
+                "source": f"{record['kind']}/{record['name']}.xml",
             },
         }
     ]
@@ -376,7 +478,7 @@ def build_chunks(record: dict[str, Any]) -> list[dict[str, Any]]:
                     "priority": assign_priority(
                         level, types, kind_tag, has_context=bool(synonym or comment)
                     ),
-                    "source": record["source_file"],
+                    "source": f"{record['kind']}/{record['name']}.xml",
                 },
             }
         )
@@ -413,7 +515,7 @@ def build_chunks(record: dict[str, Any]) -> list[dict[str, Any]]:
                     "priority": assign_priority(
                         "ТЧ", [], kind_tag, has_context=bool(section["synonym"])
                     ),
-                    "source": record["source_file"],
+                    "source": f"{record['kind']}/{record['name']}.xml",
                 },
             }
         )
@@ -467,6 +569,9 @@ def main() -> int:
     lexicon: dict[str, dict[str, str]] = {}
     objects_written = 0
     chunks_written = 0
+    common_seen = common_indexed = common_skipped = 0
+    priority_counter: Counter[str] = Counter()
+    th_with_types = th_changed = 0
 
     with (OUT_DIR / "objects.jsonl").open("w", encoding="utf-8") as obj_fh, (
         OUT_DIR / "chunks.jsonl"
@@ -478,9 +583,34 @@ def main() -> int:
             kinds[record["kind"]] += 1
             objects_written += 1
             obj_fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-            for chunk in build_chunks(record):
-                chunk_fh.write(json.dumps(chunk, ensure_ascii=False) + "\n")
-                chunks_written += 1
+
+            if record["kind"] == "CommonModule":
+                common_seen += 1
+                if should_index_module(record["comment"], record.get("module_text", "")):
+                    common_indexed += 1
+                    chunk = build_module_doc_chunk(record)
+                    chunk_fh.write(json.dumps(chunk, ensure_ascii=False) + "\n")
+                    chunks_written += 1
+                    priority_counter[chunk["metadata"]["priority"]] += 1
+                else:
+                    common_skipped += 1
+            else:
+                for chunk in build_chunks(record):
+                    chunk_fh.write(json.dumps(chunk, ensure_ascii=False) + "\n")
+                    chunks_written += 1
+                    priority_counter[chunk["metadata"]["priority"]] += 1
+
+            for field in (
+                record["attributes"]
+                + [a for section in record["tabular_sections"] for a in section.get("attributes", [])]
+                + record["dimensions"]
+                + record["resources"]
+            ):
+                if field["types"]:
+                    th_with_types += 1
+                    if normalize_type_hint(field["types"]) != ", ".join(field["types"][:4]):
+                        th_changed += 1
+
             for field in (
                 record["attributes"]
                 + [a for section in record["tabular_sections"] for a in section.get("attributes", [])]
@@ -504,6 +634,16 @@ def main() -> int:
         "chunks": chunks_written,
         "by_kind": dict(sorted(kinds.items(), key=lambda item: -item[1])),
         "lexicon_size": len(lexicon),
+        "common_modules": {
+            "seen": common_seen,
+            "indexed": common_indexed,
+            "skipped_no_docs": common_skipped,
+        },
+        "priority": dict(priority_counter),
+        "types_hint": {
+            "fields_with_types": th_with_types,
+            "hints_changed": th_changed,
+        },
     }
     (OUT_DIR / "stats.json").write_text(
         json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

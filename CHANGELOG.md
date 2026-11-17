@@ -35,6 +35,12 @@
 - Регресс метаданных после §1 (`eval_metadata_xml.py`, 300 кейсов, top-3): vector
   **85,0 %** (было ~75 %), BM25 **99,0 %** (было 99,7 %); `object` +32,9 п.п.,
   `register` +19,1 п.п., `attribute` +3,0 п.п.; `enum` vector −22,5 п.п. (BM25 100 %).
+- §3 ТЗ: `parse_config_xml` — `module_doc()`/`should_index_module()` (порог 200 симв.),
+  `build_module_doc_chunk()` (level `module_doc`, priority high); общие модули
+  индексируются по документации `<Comment>` + `# doc:` + шапки. Итог: 554 модуля,
+  142 индексировано, 412 пропущено; 40 163 чанков → 38 739 в индексе (2026-11-17).
+  `stats.json` дополнен `common_modules`, `priority`, `types_hint` (AC1.3/AC2.4/AC3.1).
+  После §3 метрики без сдвига: vector 84,3 % (−0,7 п.п. шума), BM25 99,0 %.
 
 ### Changed
 

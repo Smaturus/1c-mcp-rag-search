@@ -271,6 +271,8 @@ data/eval/           gold-set и отчёты (индекс — data/eval/README
 
 - [ ] Код-ориентированная embedding-модель и новый baseline
 
+- [x] Восстановить vector Hit@3 по перечислениям — `enum_boost` реализован; в дефолтном `hybrid` enum 97,5 % (просадка только в чистом vector) — [docs/TASK_ENUM_VECTOR_RECOVERY.md](docs/TASK_ENUM_VECTOR_RECOVERY.md)
+
 - [x] RRF с весами источников, preprocessing и глубина каналов — проверено, значимого прироста на v2 нет ([docs/HISTORY.md](docs/HISTORY.md))
 
 - [ ] Новый независимый hold-out для маршрутизации (≥ 20 фраз)

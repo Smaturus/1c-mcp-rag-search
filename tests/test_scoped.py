@@ -514,3 +514,26 @@ def test_l1_ties_are_broken_by_id(
         "реквизит", focus=scoped.Focus(kind_tag="Document", name="Заказ"), index=index
     )
     assert [c.id for c in result.candidates] == ["a", "z"]
+
+
+def test_enum_boost_reorders_enum_chunks() -> None:
+    from mcp_1c_rag.models import Candidate
+
+    candidates = [
+        Candidate(id="attr", text="t", metadata={"kind_tag": "Catalog", "name": "X"}, score=0.9),
+        Candidate(id="enum", text="t", metadata={"kind_tag": "Enum", "name": "X"}, score=0.6),
+        Candidate(id="obj", text="t", metadata={"kind_tag": "Document", "name": "X"}, score=0.8),
+    ]
+    out = search_modes.enum_boost("значения перечисления X", candidates, 3)
+    assert [c.id for c in out] == ["enum", "attr", "obj"]
+
+
+def test_enum_boost_is_noop_without_enum_word() -> None:
+    from mcp_1c_rag.models import Candidate
+
+    candidates = [
+        Candidate(id="a", text="t", metadata={"kind_tag": "Catalog", "name": "X"}, score=0.9),
+        Candidate(id="b", text="t", metadata={"kind_tag": "Enum", "name": "X"}, score=0.6),
+    ]
+    out = search_modes.enum_boost("реквизиты справочник X", candidates, 2)
+    assert [c.id for c in out] == ["a", "b"]

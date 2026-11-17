@@ -22,8 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from mcp_1c_rag.bm25 import Bm25Index  # noqa: E402
-from mcp_1c_rag.embeddings import embed_query  # noqa: E402
-from mcp_1c_rag.store import get_collection  # noqa: E402
 
 DATA = ROOT / "data" / "metadata_xml"
 REPORT = ROOT / "data" / "eval" / "metadata_xml_report.md"
@@ -84,18 +82,12 @@ def _query_cases(objects: list[dict], limit: int, seed: int = 42) -> list[dict]:
     return cases[:limit]
 
 
-def _vector_search(query: str, collection, top_k: int) -> list[dict]:
-    raw = collection.query(
-        query_embeddings=[embed_query(query)],
-        n_results=top_k,
-        include=["metadatas", "documents"],
-    )
-    metas = (raw.get("metadatas") or [[]])[0]
-    docs = (raw.get("documents") or [[]])[0]
-    return [
-        {"metadata": meta or {}, "text": doc or ""}
-        for meta, doc in zip(metas, docs, strict=False)
-    ]
+def _vector_search(query: str, top_k: int) -> list[dict]:
+    """Векторный поиск через продакшн-путь `search_modes.vector_search` (с enum_boost)."""
+    from mcp_1c_rag.search_modes import vector_search  # noqa: E402
+
+    candidates = vector_search(query, collection="metadata_xml", top_k=top_k)
+    return [{"metadata": c.metadata, "text": c.text} for c in candidates]
 
 
 def _matches(items: list[dict], case: dict, top_k: int) -> bool:
@@ -128,8 +120,6 @@ def main() -> int:
     chunks = [c for c in _read(DATA / "chunks.jsonl") if c["metadata"].get("kind_tag") not in {
         "CommonPicture", "Style", "StyleItem", "Interface", "Language", "WSReference", "XDTOPackage", "Role"}]
     bm25 = Bm25Index.build((c["id"], c["text"]) for c in chunks)
-    collection = get_collection(COLLECTION)
-
     cases = _query_cases(objects, args.limit)
     if not cases:
         raise SystemExit("нет кейсов — проверьте objects.jsonl")
@@ -137,7 +127,7 @@ def main() -> int:
     by_kind: dict[str, list[int]] = {}
     failures: list[str] = []
     for case in cases:
-        vec_items = _vector_search(case["query"], collection, args.top_k)
+        vec_items = _vector_search(case["query"], args.top_k)
         bm25_items = [
             {"metadata": next(c["metadata"] for c in chunks if c["id"] == hit.doc_id)}
             for hit in bm25.search(case["query"], args.top_k)

@@ -225,6 +225,26 @@ def _raw_query(
     }
 
 
+def enum_boost(query: str, candidates: list[Candidate], top_k: int) -> list[Candidate]:
+    """Поднять чанки перечислений при запросе про перечисление.
+
+    Компенсирует размытие векторного поиска на плотном индексе: при запросе
+    «значения перечисления X» одноимённые реквизиты/ресурсы с типом ``EnumRef.X``
+    могут обогнать сам чанк перечисления. Чанки ``kind_tag == "Enum"`` ставятся
+    выше, внутри группы порядок сохраняется по скору. No-op, если в запросе нет
+    подстроки «перечислени» или кандидатов меньше двух.
+    """
+    if "перечислени" not in query.lower() or len(candidates) <= 1:
+        return candidates[:top_k]
+    return sorted(
+        candidates,
+        key=lambda c: (
+            c.metadata.get("kind_tag") != "Enum",
+            -c.score,
+        ),
+    )[:top_k]
+
+
 def vector_search(
     query: str,
     *,
@@ -233,11 +253,19 @@ def vector_search(
     query_embedding: list[float] | None = None,
     where: dict | None = None,
 ) -> list[Candidate]:
-    """Режим ``vector``: только cosine (baseline)."""
+    """Режим ``vector``: только cosine (baseline).
+
+    Для запросов про перечисления берётся расширенный пул и применяется
+    ``enum_boost`` (см. docs/TASK_ENUM_VECTOR_RECOVERY.md): без расширения пула
+    нужный чанк перечисления часто не попадает в кандидатов вовсе.
+    """
+    pool = int(top_k)
+    if "перечислени" in query.lower():
+        pool = max(pool * 5, 20)
     raw = _raw_query(
-        collection, query, top_k, query_embedding=query_embedding, where=where
+        collection, query, pool, query_embedding=query_embedding, where=where
     )
-    return [
+    candidates = [
         Candidate(
             id=doc_id,
             text=text or "",
@@ -249,6 +277,7 @@ def vector_search(
             raw["ids"], raw["documents"], raw["metadatas"], raw["distances"], strict=False
         )
     ]
+    return enum_boost(query, candidates, top_k)
 
 
 def hybrid_search(
@@ -561,4 +590,5 @@ __all__ = [
     "pearson_search",
     "search",
     "vector_search",
+    "enum_boost",
 ]

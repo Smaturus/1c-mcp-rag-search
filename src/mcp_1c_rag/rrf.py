@@ -51,7 +51,9 @@ def rrf_fuse(
 
 
 def rrf_order(fused: dict[str, float]) -> list[str]:
-    """Отсортировать id по убыванию RRF-скора (детерминированно)."""
+    """Отсортировать id по убыванию RRF-скора. Пустой ввод → []."""
+    if not fused:
+        return []
     return sorted(fused, key=lambda doc_id: (-fused[doc_id], doc_id))
 
 

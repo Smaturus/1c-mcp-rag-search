@@ -61,7 +61,7 @@ def test_rrf_empty_input() -> None:
 def test_rrf_order_empty() -> None:
     """Пустой fused → пустой список."""
     assert rrf_order({}) == []
-    
+  
 def test_rrf_length_mismatch_raises() -> None:
     """Несовпадение числа весов и ранжирований — ошибка."""
     with pytest.raises(ValueError):
